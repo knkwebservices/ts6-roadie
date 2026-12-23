@@ -6,10 +6,12 @@ import { Mutex } from '../../util/mutex.js';
 import { errMessage, formatAgo, formatDuration } from '../../util/text.js';
 import { PlayHistory } from './history.js';
 import { startIcyTitles } from './icy.js';
+import { listLocalMusic, resolveLocalMusicDir } from './local.js';
 import { Player, type PlayerLike, type PlayerOptions } from './player.js';
 import { TrackQueue, type Track } from './queue.js';
 import { parseSeek } from './seek.js';
 import { checkYoutube, listStations, resolveMedia, resolveRadio, searchMedia, SourceError, toolVersion, updateYtdlp, type MediaInfo } from './sources.js';
+import { controlVlc, type VlcAction } from './vlc.js';
 
 export const manifest: CogManifest = {
   name: 'audio',
@@ -25,6 +27,7 @@ export interface AudioDeps {
   searchMedia: typeof searchMedia;
   checkYoutube: typeof checkYoutube;
   updateYtdlp: typeof updateYtdlp;
+  controlVlc: typeof controlVlc;
   /** Start reading a radio station's song titles. Returns a function that stops. */
   startRadioTitles: (url: string, onTitle: (title: string) => void, note: (message: string) => void) => () => void;
 }
@@ -36,6 +39,7 @@ const defaultDeps: AudioDeps = {
   searchMedia,
   checkYoutube,
   updateYtdlp,
+  controlVlc,
   startRadioTitles: (url, onTitle, note) => startIcyTitles(url, { onTitle, onNote: note }),
 };
 
@@ -103,9 +107,19 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
 
   const channelName = (id: bigint): string => adapter.channels().find((c) => c.id === id)?.name ?? `#${id}`;
   const busy = (): boolean => pl().playing || queue.size > 0 || pending > 0 || speaking > 0;
+  const pipeWirePlaying = (): boolean => queue.current?.url.startsWith('pipewire:') ?? false;
   const say = (text: string): void => {
     adapter.sendChannel(text).catch((e) => log.debug(`announce failed: ${errMessage(e)}`));
   };
+
+  async function vlc(ctx: CommandContext, action: VlcAction, ...args: string[]): Promise<string | undefined> {
+    try {
+      return await deps.controlVlc(action, args);
+    } catch (e) {
+      await ctx.reply(`Could not control VLC: ${errMessage(e)}. Make sure VLC's MPRIS interface and playerctl are available to the bot user.`);
+      return undefined;
+    }
+  }
 
   function cancelIdle(): void {
     if (idleTimer) clearTimeout(idleTimer);
@@ -350,7 +364,9 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
   }
 
   function describe(t: { title: string; durationSec?: number; kind: string }): string {
-    return t.kind === 'radio' ? `${t.title} [radio]` : `${t.title} [${formatDuration(t.durationSec)}]`;
+    if (t.kind === 'radio') return `${t.title} [radio]`;
+    if (t.kind === 'file') return `${t.title} [local]`;
+    return `${t.title} [${formatDuration(t.durationSec)}]`;
   }
 
   /** Add resolved items to the queue, honouring the size, length, per-person and blocked-word limits. Returns what happened. */
@@ -410,7 +426,9 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         pendingSeek = undefined;
         if (announce) {
           radioTries = 0;
-          history.add({ kind: t.kind, title: t.title, url: t.url, durationSec: t.durationSec, byName: t.auto ? 'Auto-DJ' : t.requesterName, ...(t.auto ? { auto: true } : {}) });
+          if (t.kind !== 'file') {
+            history.add({ kind: t.kind, title: t.title, url: t.url, durationSec: t.durationSec, byName: t.auto ? 'Auto-DJ' : t.requesterName, ...(t.auto ? { auto: true } : {}) });
+          }
           if (cfg.announceNowPlaying && !t.auto) say(`Now playing: ${describe(t)} - requested by ${t.requesterName}`);
         }
         announce = true;
@@ -471,7 +489,8 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
             log.warn(`Auto-DJ could not play "${track.title}": ${r.error ?? 'unknown error'}`);
             autoDjPausedUntil = Date.now() + 60_000;
           } else {
-            say(`Couldn't play "${t.title}": ${r.error ?? 'unknown error'}`);
+            const error = t.kind === 'file' ? (r.error ?? 'unknown error').split(t.url).join(t.title) : r.error ?? 'unknown error';
+            say(`Couldn't play "${t.title}": ${error}`);
           }
         } else if (dropped && !track.auto && cfg.radioRetries > 0) {
           say(`"${track.title}" stopped and I couldn't reconnect.`);
@@ -571,6 +590,11 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         usage: `${p}play <link or search words>`,
         run: async (ctx) => {
           if (!ctx.rest) {
+            if (pipeWirePlaying()) {
+              if (!(await requireControl(ctx))) return;
+              if ((await vlc(ctx, 'play')) === undefined) return;
+              return ctx.reply('Resumed VLC.');
+            }
             if (pl().paused && (await requireControl(ctx))) {
               pl().resume();
               return ctx.reply('Resumed.');
@@ -594,6 +618,26 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
           const hit = resolveRadio(ctx.rest, cfg);
           if (!hit) return ctx.reply(`I don't know that station. ${p}radio lists them.`);
           await queueRequest(ctx, 'radio', async () => [hit]);
+        },
+      },
+      {
+        name: 'folder',
+        aliases: ['local'],
+        description: 'Queue audio files from the configured local music folder.',
+        usage: `${p}folder`,
+        run: async (ctx) => {
+          if (ctx.rest.trim()) return ctx.reply(`Usage: ${p}folder`);
+          await queueRequest(ctx, 'file', () => listLocalMusic(resolveLocalMusicDir(cfg.localMusicDir)), 'Local music');
+        },
+      },
+      {
+        name: 'pipewire',
+        description: 'Play a PipeWire sink monitor (defaults to roadie_sink.monitor).',
+        usage: `${p}pipewire [sink.monitor]`,
+        run: async (ctx) => {
+          const source = ctx.rest.trim() || 'roadie_sink.monitor';
+          const input = source.startsWith('pipewire:') ? source : `pipewire:${source}`;
+          await queueRequest(ctx, 'radio', () => deps.resolveMedia(input, cfg));
         },
       },
       {
@@ -622,7 +666,7 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
           const cur = queue.current;
           if (!cur || !pl().playing) return ctx.reply('Nothing is playing.');
           const pos = formatDuration(pl().positionSec);
-          const total = cur.kind === 'radio' ? 'live' : formatDuration(cur.durationSec);
+          const total = cur.kind === 'radio' ? 'live' : cur.kind === 'file' ? 'local file' : formatDuration(cur.durationSec);
           const now = cur.kind === 'radio' && liveTitle ? ` - now: ${liveTitle}` : '';
           return ctx.reply(`${cur.title} - ${pos} / ${total}${now}${pl().paused ? ' (paused)' : ''} - requested by ${cur.requesterName}`);
         },
@@ -635,6 +679,10 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
           if (!(await requireControl(ctx))) return;
           const cur = queue.current;
           if (!cur || !pl().playing) return ctx.reply('Nothing is playing.');
+          if (pipeWirePlaying()) {
+            if ((await vlc(ctx, 'next')) === undefined) return;
+            return ctx.reply('Skipped to the next VLC track.');
+          }
           pl().stop();
           return ctx.reply(`Skipped: ${cur.title}`);
         },
@@ -644,6 +692,7 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         description: 'Stop playback and clear the queue',
         run: async (ctx) => {
           if (!(await requireControl(ctx))) return;
+          if (pipeWirePlaying() && (await vlc(ctx, 'stop')) === undefined) return;
           const n = stopEverything(true);
           return ctx.reply(n ? `Stopped and cleared ${n} queued track${n === 1 ? '' : 's'}.` : 'Stopped.');
         },
@@ -654,6 +703,10 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         run: async (ctx) => {
           if (!(await requireControl(ctx))) return;
           if (!pl().playing) return ctx.reply('Nothing is playing.');
+          if (pipeWirePlaying()) {
+            if ((await vlc(ctx, 'pause')) === undefined) return;
+            return ctx.reply('Paused VLC.');
+          }
           if (queue.current?.kind === 'radio') {
             pl().stop();
             return ctx.reply(`Radio cannot be paused, so I stopped it. Use ${p}radio to start it again.`);
@@ -668,6 +721,10 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         description: 'Resume playback',
         run: async (ctx) => {
           if (!(await requireControl(ctx))) return;
+          if (pipeWirePlaying()) {
+            if ((await vlc(ctx, 'play')) === undefined) return;
+            return ctx.reply('Resumed VLC.');
+          }
           return ctx.reply(pl().resume() ? 'Resumed.' : 'Nothing is paused.');
         },
       },
@@ -695,6 +752,10 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         description: 'Shuffle the queue',
         run: async (ctx) => {
           if (!(await requireControl(ctx))) return;
+          if (pipeWirePlaying()) {
+            if ((await vlc(ctx, 'shuffle', 'Toggle')) === undefined) return;
+            return ctx.reply('Toggled VLC shuffle.');
+          }
           queue.shuffle();
           return ctx.reply(`Shuffled ${queue.size} tracks.`);
         },
@@ -705,6 +766,20 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         description: 'Show or set the volume (0-100)',
         usage: `${p}volume [0-100]`,
         run: async (ctx) => {
+          if (pipeWirePlaying()) {
+            if (!ctx.args.length) {
+              const raw = await vlc(ctx, 'volume');
+              if (raw === undefined) return;
+              const value = Number(raw);
+              if (!raw || !Number.isFinite(value)) return ctx.reply(`VLC returned an invalid volume: "${raw}".`);
+              return ctx.reply(`VLC volume is ${Math.round(value * 100)}.`);
+            }
+            if (!(await requireControl(ctx))) return;
+            const n = Number(ctx.args[0]);
+            if (!Number.isFinite(n) || n < 0 || n > 100) return ctx.reply('Volume must be a number from 0 to 100.');
+            if ((await vlc(ctx, 'volume', String(Math.round(n) / 100))) === undefined) return;
+            return ctx.reply(`VLC volume set to ${Math.round(n)}.`);
+          }
           const cur = Math.round(pl().volume * 100);
           if (!ctx.args.length) return ctx.reply(`Volume is ${cur}.`);
           if (!(await requireControl(ctx))) return;
@@ -716,6 +791,21 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         },
       },
       {
+        name: 'equalize',
+        aliases: ['normalize', 'equalization'],
+        description: 'Show or turn volume equalization on/off',
+        usage: `${p}equalize [on|off]`,
+        run: async (ctx) => {
+          if (!ctx.args.length) return ctx.reply(`Volume equalization is ${pl().equalization ? 'on' : 'off'}.`);
+          if (!(await requireControl(ctx))) return;
+          const value = ctx.args[0]?.toLowerCase();
+          if (value !== 'on' && value !== 'off') return ctx.reply(`Usage: ${p}equalize [on|off]`);
+          pl().equalization = value === 'on';
+          bot.state.set('audio.volumeEqualization', pl().equalization);
+          return ctx.reply(`Volume equalization turned ${value}.`);
+        },
+      },
+      {
         name: 'seek',
         description: 'Jump to a time in the current track: 1:30, 90, +30 or -30',
         usage: `${p}seek <1:30 | 90 | +30 | -30>`,
@@ -723,6 +813,15 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
           if (!(await requireControl(ctx))) return;
           const cur = queue.current;
           if (!cur || !pl().playing) return ctx.reply('Nothing is playing.');
+          if (pipeWirePlaying()) {
+            const raw = (ctx.args[0] ?? '').trim();
+            const relative = /^[+-]/.test(raw);
+            const seconds = parseSeek(relative ? raw.slice(1) : raw, 0);
+            if (seconds === undefined) return ctx.reply(`Usage: ${p}seek <1:30 | 90 | +30 | -30>`);
+            const target = `${relative ? raw[0] : ''}${seconds}`;
+            if ((await vlc(ctx, 'position', target)) === undefined) return;
+            return ctx.reply(`Moved VLC playback ${relative ? 'by ' : 'to '}${relative ? target : formatDuration(seconds)}.`);
+          }
           if (cur.kind === 'radio') return ctx.reply("Live radio has no position to jump to.");
           const to = parseSeek(ctx.args[0], pl().positionSec);
           if (to === undefined) return ctx.reply(`Usage: ${p}seek <1:30 | 90 | +30 | -30>`);
@@ -739,9 +838,20 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         usage: `${p}repeat [off|track|queue]`,
         run: async (ctx) => {
           const want = ctx.args[0]?.toLowerCase();
-          if (!want) return ctx.reply(`Repeat is ${repeat}. ${p}repeat off, track or queue changes it.`);
+          if (!want) {
+            if (pipeWirePlaying()) {
+              const mode = await vlc(ctx, 'loop');
+              return mode === undefined ? undefined : ctx.reply(`VLC repeat is ${mode}.`);
+            }
+            return ctx.reply(`Repeat is ${repeat}. ${p}repeat off, track or queue changes it.`);
+          }
           if (want !== 'off' && want !== 'track' && want !== 'queue') return ctx.reply(`Usage: ${p}repeat [off|track|queue]`);
           if (!(await requireControl(ctx))) return;
+          if (pipeWirePlaying()) {
+            const mode = want === 'off' ? 'None' : want === 'track' ? 'Track' : 'Playlist';
+            if ((await vlc(ctx, 'loop', mode)) === undefined) return;
+            return ctx.reply(`VLC repeat is ${want}.`);
+          }
           repeat = want;
           return ctx.reply(
             want === 'off' ? 'Repeat is off.' : want === 'track' ? 'Repeating the current track. Live radio is never repeated.' : 'Repeating the queue: each track goes to the back once it has played.',
@@ -1069,10 +1179,12 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
         ytdlpExtraArgs: cfg.ytdlpExtraArgs,
         bitrate: cfg.bitrate,
         codec: cfg.codec,
+        volumeEqualization: bot.state.get<boolean>('audio.volumeEqualization', cfg.volumeEqualization),
         send: (frame, codec) => adapter.sendVoice(frame, codec),
         log,
       });
       player.volume = bot.state.get<number>('audio.volume', cfg.defaultVolume) / 100;
+      player.equalization = bot.state.get<boolean>('audio.volumeEqualization', cfg.volumeEqualization);
       // Losing the TeamSpeak connection means nobody is listening: drop everything.
       offLost = bot.events.on('lost', () => {
         stopEverything();
@@ -1092,7 +1204,7 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
       watchTimer.unref?.();
       unprovide = bot.services.provide<AudioService>(AUDIO_SERVICE, {
         snapshot() {
-          const item = (t: Track): QueueItem => ({ kind: t.kind, title: t.title, url: t.url, durationSec: t.durationSec, auto: t.auto });
+          const item = (t: Track): QueueItem => ({ kind: t.kind, title: t.title, url: t.kind === 'file' ? '' : t.url, durationSec: t.durationSec, auto: t.auto });
           return {
             current: queue.current && player?.playing ? { ...item(queue.current), id: queue.current.id, liveTitle } : undefined,
             upcoming: queue.upcoming.map(item),
@@ -1133,7 +1245,7 @@ export function createAudioCog(bot: BotApi, deps: AudioDeps = defaultDeps): Cog 
           return { ok: true };
         },
         state() {
-          const item = (t: Track): QueueItem => ({ kind: t.kind, title: t.title, url: t.url, durationSec: t.durationSec, auto: t.auto });
+          const item = (t: Track): QueueItem => ({ kind: t.kind, title: t.title, url: t.kind === 'file' ? '' : t.url, durationSec: t.durationSec, auto: t.auto });
           const playing = !!player?.playing;
           return {
             playing,

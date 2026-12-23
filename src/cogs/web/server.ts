@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import type { Log } from '../../logger.js';
 import { errMessage } from '../../util/text.js';
 import type { AdminApi, LogLevel } from './admin.js';
@@ -172,6 +173,11 @@ export async function startWebServer(opts: { host: string; port: number; publicU
 
   const allowedHosts = (): Set<string> => {
     const hosts = new Set([`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`]);
+    for (const addresses of Object.values(networkInterfaces())) {
+      for (const address of addresses ?? []) {
+        if (address.family === 'IPv4' && !address.internal) hosts.add(`${address.address}:${boundPort}`);
+      }
+    }
     if (publicHost) hosts.add(publicHost);
     return hosts;
   };

@@ -111,6 +111,8 @@ Commands work as a **private message to the bot** (works from any channel, and i
 | Command | What it does |
 | --- | --- |
 | `!play <link or words>` (`!p`) | Queue a YouTube or other link, or search. Playlist links queue up to 25 tracks. |
+| `!folder` (`!local`) | Queue supported audio files from `audio.localMusicDir`, including subfolders. Use the normal queue controls; `!stop` stops and clears it. |
+| `!pipewire [sink.monitor]` | Play a PipeWire sink monitor (defaults to `roadie_sink.monitor`). |
 | `!radio [number\|name\|URL]` | No argument lists stations. Or give a direct stream URL. |
 | `!queue` (`!q`), `!np` | What's playing and what's next. For a radio station, `!np` also shows the song it is playing right now. |
 | `!skip`, `!stop`, `!pause`, `!resume`, `!clear`, `!remove <n>`, `!shuffle`, `!volume [0-100]` | Playback control. You must be in the bot's channel (admins can always). |
@@ -158,8 +160,11 @@ Behaviour worth knowing:
 
 - **Busy means protected.** While playing for a group in one channel, requests from other channels are politely declined. An admin's `!summon` overrides.
 - **Alone means leave.** If nobody else is in its channel for `follow.aloneLeaveSeconds` (default 60) it stops and goes home. After the queue empties it goes home after `follow.idleReturnSeconds` (default 120).
-- **Radio can't be paused** (a live stream has no position), so `!pause` on radio stops it. A station stays in the queue until skipped.
+- **Live radio can't be paused** (a live stream has no position), so `!pause` on a station stops it. PipeWire capture is special: its playback commands control VLC while it is the active source.
+- **Local music.** Set `audio.localMusicDir` (default `~/Music`) to the folder on the bot device, then use `!folder` to queue its MP3, WAV, MP4, and other supported media files recursively. They use FFmpeg directly and the regular `!queue`, `!shuffle`, `!skip`, `!pause`, `!resume`, and `!stop` controls. `!stop` clears the folder tracks like any other queue; use `!folder` again to start them over. Local files are not included in saved named playlists or play history. The queue size limit still applies.
+- **Volume equalization.** Tracks are loudness-equalized before the normal 0-100 volume control (EBU R128, target -16 LUFS). Set `audio.volumeEqualization` to `false` to disable it, or use `!equalize on|off` (aliases `!normalize`, `!equalization`) while the bot is running. The setting is remembered.
 - Links are checked so the bot won't fetch from localhost or private network addresses.
+- **PipeWire audio.** On Linux with `pipewire-pulse` running, create a virtual sink with `pactl load-module module-null-sink sink_name=roadie_sink sink_properties=device.description=Roadie`, then use qpwgraph to route the apps you want into `Roadie`. `pactl list short sources` shows the monitor name (usually `roadie_sink.monitor`); play it with `!pipewire` or choose another monitor with `!pipewire <sink.monitor>`. This captures the monitor directly through FFmpeg's PulseAudio input, without VLC in the audio path. While that source is playing, `!skip`, `!pause`, `!resume`, `!stop`, `!volume`, `!seek`, `!repeat` and `!shuffle` control VLC's current player through MPRIS. Install `playerctl`, ensure `playerctl -l` lists VLC, and run the bot as the same desktop user as VLC and PipeWire. FFmpeg must include PulseAudio input support.
 - **Other sites.** SoundCloud and Bandcamp links work like YouTube ones (yt-dlp handles them), and SoundCloud sets and Bandcamp albums queue up to `audio.maxPlaylistItems` tracks.
 - **Spotify song links** work too, without any Spotify account or keys: the bot reads the song and artist from the link and plays the best YouTube match, so it can occasionally pick a live version or a cover. Spotify's audio itself is protected and is never used. Spotify albums, playlists and podcasts can't be played from a link, because Spotify doesn't share their track lists, and the bot says so.
 - **Radio song titles.** While a station plays, the bot can read the song it announces, and `!np` shows it. That takes a second small connection to the station (about the same as the stream itself, a few KB/s) for as long as the radio track plays. Turn it off with `audio.radioNowPlaying`, or have each new title posted in the channel with `audio.announceRadioTitles`. Stations that don't announce titles are left alone.
@@ -178,15 +183,17 @@ Behaviour worth knowing:
 | `analytics.*` | [Server analytics](#server-analytics), from the `analytics` cog (add `"analytics"` to `cogs`). `enabled`, `pollSeconds` (default 300, how often it samples who's online and where). |
 | `twitch.*` | [Twitch live alerts](#twitch-live-alerts), from the `twitch` cog (add `"twitch"` to `cogs`). `enabled`, `clientId`/`clientSecret` (free, from https://dev.twitch.tv/console/apps), `pollSeconds` (default 120), `channels` (a list of `{ "login": "<twitch.tv/name>", "label": "..." }`). |
 | `web.widget` | The public widget: `enabled`, `showNames`, and `origins`, the websites allowed to embed it or read its data, like `["https://tgscgaming.com"]` |
-| `web.host` / `web.port` / `web.codeMinutes` / `web.sessionHours` / `web.publicUrl` | The [web dashboard](#web-dashboard): where it listens (this machine only, port 8787 by default), how long a login code works (5 minutes), how long a browser stays signed in (12 hours), and the public https address when a [reverse proxy](#putting-the-dashboard-on-the-internet) serves it (empty by default) |
+| `web.host` / `web.port` / `web.codeMinutes` / `web.sessionHours` / `web.publicUrl` | The [web dashboard](#web-dashboard): where it listens (`127.0.0.1` for this machine only, a LAN IPv4 address for that interface, or `0.0.0.0` for all IPv4 interfaces; port 8787 by default), how long a login code works (5 minutes), how long a browser stays signed in (12 hours), and the public https address when a [reverse proxy](#putting-the-dashboard-on-the-internet) serves it (empty by default) |
 | `permissions.commands` | Per-command access rules by server group or unique ID. See [Vote skip and permissions](#vote-skip-and-permissions). |
 | `playlists.maxPlaylists` / `playlists.maxTracks` | How many playlists the server may hold (default 50) and the longest one in tracks (default 100) |
 | `avatar.file` | Image for the bot's avatar (PNG, JPEG or GIF). Empty = the bundled Roadie icon. A relative path is relative to the data folder. |
 | `avatar.applyOnConnect` | Set the avatar automatically each time the bot connects, skipping the upload if the server already shows it (default `true`) |
 | `audio.codec` | `5` = Opus Music (stereo, default). Try `4` if a server only accepts voice. |
 | `audio.bitrate` | Opus bitrate in bit/s (default 64000) |
+| `audio.maxQueue` | Maximum number of tracks queued at once (default `500`) |
 | `audio.radioNowPlaying` / `audio.announceRadioTitles` | Read the current song from a radio station so `!np` can show it (default on), and post each new title in the channel (default off) |
 | `audio.maxQueuePerUser` | How many tracks one person may have queued at once (default `0` = no limit; bot admins are exempt) |
+| `audio.localMusicDir` | Folder read by `!folder` for local audio files (default `~/Music`; scans subfolders; `~` means the bot user's home directory) |
 | `audio.blockedWords` | Words that keep a track out of the queue when they are in its title or address, for everyone but admins (add more with `!blockword`) |
 | `audio.radioRetries` / `audio.radioRetrySeconds` / `audio.radioFallback` | When a live station drops: how many times to reconnect (default 3, `0` = never), how long to wait before the first try (default 2 s, later tries wait longer), and a station to switch to if one will not come back (empty = none). See [Radio](#radio-that-keeps-going). |
 | `audio.healthCheckHours` | Test YouTube playback this often and tell the online admins if it stops working (default 12, `0` = never) |
@@ -218,7 +225,7 @@ To find a group's ID, send the bot `!whoami`: it lists the server groups the ser
 
 The `web` cog is a control panel in a browser: what is playing with a progress bar, pause, skip, stop and volume, the queue with remove buttons, a box to add music by link or search, one-click radio stations, your saved playlists, and the bot's replies. It is **off by default**. To turn it on, add `"web"` to `cogs` in your config and restart the bot.
 
-**It only listens on the machine the bot runs on** (`127.0.0.1`), and the config refuses any other listen address. Out of the box nothing is exposed to the internet: open it in a browser on the bot's own machine (for example over Remote Desktop) at `http://127.0.0.1:8787`. To use it from anywhere, see [Putting the dashboard on the internet](#putting-the-dashboard-on-the-internet).
+By default, the dashboard listens only on the bot's machine at `http://127.0.0.1:8787`. To access it from another device on your local network, set `web.host` in `data/config.json` to the bot's LAN IPv4 address (for example, `"host": "192.168.1.20"`) and restart the bot. This binds only to that interface. Alternatively, use `"host": "0.0.0.0"` to listen on all IPv4 interfaces. Open `http://<bot's LAN IP>:8787` on the other device. Allow port 8787 through the machine's firewall only for your trusted local network. This uses plain HTTP, so do not expose it to untrusted networks or the internet; for remote access, use [Putting the dashboard on the internet](#putting-the-dashboard-on-the-internet).
 
 **Signing in.** There are no passwords. Send the bot `!weblogin` in TeamSpeak. It replies **privately** with a short one-time code such as `K7M2-9QXP`. Type it into the page. The code works once and expires after 5 minutes, and repeated wrong guesses are locked out. You are then signed in as *your TeamSpeak identity*.
 

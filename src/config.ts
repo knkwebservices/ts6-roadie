@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import type { Level } from './logger.js';
 import { writeJsonAtomic } from './util/fs.js';
@@ -56,7 +57,7 @@ export interface Config {
     commands: Record<string, CommandRule>;
   };
   web: {
-    /** Where the dashboard listens. For now only this machine (127.0.0.1, ::1 or localhost) is allowed. */
+    /** Where the dashboard listens. Use a LAN IPv4 address to bind just that interface, or 0.0.0.0 for all IPv4 interfaces. */
     host: string;
     /** 0 picks a free port. */
     port: number;
@@ -374,6 +375,10 @@ export interface Config {
     announceRadioTitles: boolean;
     ffmpegPath: string;
     ytdlpPath: string;
+    /** Equalize track loudness before applying the user volume. */
+    volumeEqualization: boolean;
+    /** Folder scanned by !folder for local audio files. Supports ~ for the user's home directory. */
+    localMusicDir: string;
     /** Extra yt-dlp arguments, e.g. ["--cookies", "C:\\tsbot\\data\\cookies.txt"]. */
     ytdlpExtraArgs: string[];
     radioStations: Record<string, RadioStation>;
@@ -461,7 +466,7 @@ export const DEFAULT_CONFIG: Config = {
     defaultVolume: 50,
     bitrate: 64_000,
     codec: 5,
-    maxQueue: 50,
+    maxQueue: 500,
     maxPlaylistItems: 25,
     maxTrackMinutes: 180,
     announceNowPlaying: true,
@@ -469,6 +474,8 @@ export const DEFAULT_CONFIG: Config = {
     announceRadioTitles: false,
     ffmpegPath: 'ffmpeg',
     ytdlpPath: 'yt-dlp',
+    volumeEqualization: true,
+    localMusicDir: '~/Music',
     ytdlpExtraArgs: [],
     maxQueuePerUser: 0,
     blockedWords: [],
@@ -565,7 +572,10 @@ export function validateConfig(c: Config): Config {
   need(Array.isArray(c.admins) && c.admins.every((a) => typeof a === 'string'), 'admins must be an array of unique-ID strings');
   need(Array.isArray(c.cogs) && c.cogs.includes('core'), 'cogs must include "core"');
   need(['debug', 'info', 'warn', 'error'].includes(c.logLevel), 'logLevel must be debug, info, warn or error');
-  need(['127.0.0.1', '::1', 'localhost'].includes(c.web.host), 'web.host must be 127.0.0.1, ::1 or localhost (the dashboard is local-only for now)');
+  need(
+    ['127.0.0.1', '::1', 'localhost', '0.0.0.0'].includes(c.web.host) || isIP(c.web.host) === 4,
+    'web.host must be 127.0.0.1, ::1, localhost, 0.0.0.0 or an IPv4 address',
+  );
   need(Number.isInteger(c.web.port) && c.web.port >= 0 && c.web.port <= 65535, 'web.port must be a whole number from 0 to 65535 (0 = pick a free port)');
   need(typeof c.web.codeMinutes === 'number' && c.web.codeMinutes > 0 && c.web.codeMinutes <= 60, 'web.codeMinutes must be more than 0 and at most 60');
   need(typeof c.web.sessionHours === 'number' && c.web.sessionHours > 0 && c.web.sessionHours <= 168, 'web.sessionHours must be more than 0 and at most 168');
@@ -802,6 +812,8 @@ export function validateConfig(c: Config): Config {
   need(c.audio.maxQueue >= 1, 'audio.maxQueue must be at least 1');
   need(typeof c.audio.radioNowPlaying === 'boolean', 'audio.radioNowPlaying must be true or false');
   need(typeof c.audio.announceRadioTitles === 'boolean', 'audio.announceRadioTitles must be true or false');
+  need(typeof c.audio.volumeEqualization === 'boolean', 'audio.volumeEqualization must be true or false');
+  need(typeof c.audio.localMusicDir === 'string' && c.audio.localMusicDir.length <= 1024, 'audio.localMusicDir must be a path no longer than 1024 characters');
   need(Array.isArray(c.audio.ytdlpExtraArgs), 'audio.ytdlpExtraArgs must be an array');
   need(Number.isInteger(c.audio.maxQueuePerUser) && c.audio.maxQueuePerUser >= 0 && c.audio.maxQueuePerUser <= 1000, 'audio.maxQueuePerUser must be a whole number from 0 (no limit) to 1000');
   need(Array.isArray(c.audio.blockedWords) && c.audio.blockedWords.every((w) => typeof w === 'string' && w.trim().length > 0 && w.length <= 64), 'audio.blockedWords must be a list of words, each 1 to 64 characters');

@@ -10,7 +10,7 @@ import { startWebServer, type RunningWeb } from './server.js';
 export const manifest: CogManifest = {
   name: 'web',
   version: '1.2.0',
-  description: 'A web dashboard for the bot: this machine only, or a public https address through a reverse proxy',
+  description: 'A web dashboard for the bot: this machine, the local network, or a public https address through a reverse proxy',
 };
 
 /** Offered so tests (and later stages) can find out where the dashboard is listening. */
@@ -23,6 +23,7 @@ export interface WebService {
 const factory: CogFactory = (bot): Cog => {
   const p = bot.config.prefix;
   const cfg = bot.config.web;
+  const localOnly = ['127.0.0.1', '::1', 'localhost'].includes(cfg.host);
   const log = bot.log.child('web');
   const auth = new WebAuth({ codeTtlMs: cfg.codeMinutes * 60_000, sessionTtlMs: cfg.sessionHours * 3_600_000 });
   let running: RunningWeb | undefined;
@@ -170,8 +171,11 @@ const factory: CogFactory = (bot): Cog => {
           const expires = `It works once and expires in ${cfg.codeMinutes} minute${cfg.codeMinutes === 1 ? '' : 's'}.`;
           const text = cfg.publicUrl
             ? `Your dashboard code is ${code}. ${expires}\nOpen ${cfg.publicUrl} in any browser and type the code in.`
-            : `Your dashboard code is ${code}. ${expires}\n` +
-              `Open ${running ? `http://127.0.0.1:${running.port}` : 'the dashboard address'} in a browser on the machine the bot runs on, and type the code in.`;
+            : localOnly
+              ? `Your dashboard code is ${code}. ${expires}\n` +
+                `Open ${running ? `http://127.0.0.1:${running.port}` : 'the dashboard address'} in a browser on the machine the bot runs on, and type the code in.`
+              : `Your dashboard code is ${code}. ${expires}\n` +
+                `Open http://${cfg.host === '0.0.0.0' ? "<bot's LAN IP>" : cfg.host}:${running?.port ?? cfg.port} from a device on your local network and type the code in.`;
           // The code is a password for a few minutes: it always goes to the person privately, never to a channel.
           if (ctx.msg.scope === 'private') return ctx.reply(text);
           await bot.adapter.sendPrivate(ctx.msg.senderId, text);
@@ -209,7 +213,7 @@ const factory: CogFactory = (bot): Cog => {
         throw new Error(e.code === 'EADDRINUSE' ? `the dashboard port ${cfg.port} is already in use (change web.port in config.json)` : `could not start the dashboard: ${e.message}`);
       });
       unprovide = bot.services.provide<WebService>(WEB_SERVICE, { port: running.port, url: cfg.publicUrl || `http://127.0.0.1:${running.port}` });
-      log.info(`dashboard listening on http://${cfg.host}:${running.port} (this machine only)${cfg.publicUrl ? `; also accepts requests for ${cfg.publicUrl} from a reverse proxy` : ''}`);
+      log.info(`dashboard listening on ${cfg.host === '0.0.0.0' ? `all IPv4 interfaces at port ${running.port}` : `http://${cfg.host}:${running.port}`} (${localOnly ? 'this machine only' : 'LAN access enabled'})${cfg.publicUrl ? `; also accepts requests for ${cfg.publicUrl} from a reverse proxy` : ''}`);
     },
 
     async onUnload() {
@@ -218,7 +222,7 @@ const factory: CogFactory = (bot): Cog => {
       running = undefined;
     },
 
-    status: () => (running ? `listening on 127.0.0.1:${running.port}` : 'not running'),
+    status: () => (running ? `listening on ${cfg.host}:${running.port}` : 'not running'),
   };
 };
 

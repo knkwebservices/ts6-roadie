@@ -15,7 +15,7 @@ export interface Reply {
 /** A raw HTTP request, so a test can choose the Host and Origin headers a browser would (or would not) send. */
 export function request(
   port: number,
-  o: { method?: string; path: string; headers?: Record<string, string>; body?: unknown; host?: string; rawBody?: string },
+  o: { method?: string; path: string; headers?: Record<string, string>; body?: unknown; host?: string; connectHost?: string; rawBody?: string },
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const payload = o.rawBody ?? (o.body === undefined ? undefined : JSON.stringify(o.body));
@@ -24,7 +24,7 @@ export function request(
       headers['Content-Length'] = String(Buffer.byteLength(payload));
       headers['Content-Type'] ??= 'application/json';
     }
-    const r = http.request({ host: '127.0.0.1', port, path: o.path, method: o.method ?? (payload === undefined ? 'GET' : 'POST'), headers }, (res) => {
+    const r = http.request({ host: o.connectHost ?? '127.0.0.1', port, path: o.path, method: o.method ?? (payload === undefined ? 'GET' : 'POST'), headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {

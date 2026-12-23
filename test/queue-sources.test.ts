@@ -56,6 +56,27 @@ test('resolveMedia: single video', async () => {
   assert.deepEqual(m, { title: 'Song', url: 'https://www.youtube.com/watch?v=abc', durationSec: 200, live: false });
 });
 
+test('resolveMedia: allowlisted local VLC streams are queued directly as live radio', async () => {
+  const unexpectedRun: Runner = async () => {
+    throw new Error('local VLC URLs should not be sent to yt-dlp');
+  };
+  for (const url of ['http://127.0.0.1:8080/', 'http://192.168.1.189:8080']) {
+    assert.deepEqual(await resolveMedia(url, audio, unexpectedRun), [{ kind: 'radio', title: 'VLC stream', url, live: true }]);
+  }
+  await assert.rejects(resolveMedia('http://192.168.1.10:8080/', audio, unexpectedRun), /can't fetch from that address/);
+});
+
+test('resolveMedia: PipeWire accepts only named sink monitor sources', async () => {
+  const unexpectedRun: Runner = async () => {
+    throw new Error('PipeWire sources should not be sent to yt-dlp');
+  };
+  assert.deepEqual(await resolveMedia('pipewire:roadie_sink.monitor', audio, unexpectedRun), [
+    { kind: 'radio', title: 'PipeWire (roadie_sink.monitor)', url: 'pipewire:roadie_sink.monitor', live: true },
+  ]);
+  await assert.rejects(resolveMedia('pipewire:microphone', audio, unexpectedRun), /sink monitor/);
+  await assert.rejects(resolveMedia('pipewire:--exec.monitor', audio, unexpectedRun), /sink monitor/);
+});
+
 test('resolveMedia: search text becomes ytsearch1 and arguments cannot be injected', async () => {
   let seen: string[] = [];
   const run: Runner = async (_c, args) => {

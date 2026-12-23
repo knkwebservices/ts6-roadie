@@ -28,7 +28,7 @@ export class ServiceRegistry {
 export const AUDIO_SERVICE = 'audio';
 
 export interface QueueItem {
-  kind: 'media' | 'radio';
+  kind: 'media' | 'radio' | 'file';
   title: string;
   url: string;
   durationSec?: number;

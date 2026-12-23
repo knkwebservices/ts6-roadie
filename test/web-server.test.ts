@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { test } from 'node:test';
 import { APP_HTML, APP_JS } from '../src/cogs/web/ui.js';
 import { buildConfig } from '../src/config.js';
@@ -203,12 +204,27 @@ test('the page never puts outside text into the page as HTML', () => {
   assert.doesNotMatch(APP_HTML, /\son[a-z]+\s*=/i, 'no inline event handlers');
 });
 
-test('the dashboard is local-only: other listen addresses are refused by the config', () => {
-  for (const host of ['0.0.0.0', '192.168.1.5', '', '::']) assert.throws(() => buildConfig({ web: { host } }), /web\.host/, host);
-  for (const host of ['127.0.0.1', '::1', 'localhost']) assert.doesNotThrow(() => buildConfig({ web: { host } }), host);
+test('the dashboard listen address is restricted to loopback or IPv4 addresses', () => {
+  for (const host of ['not-an-ip', '', '::']) assert.throws(() => buildConfig({ web: { host } }), /web\.host/, host);
+  for (const host of ['127.0.0.1', '::1', 'localhost', '0.0.0.0', '192.168.1.5']) assert.doesNotThrow(() => buildConfig({ web: { host } }), host);
   assert.throws(() => buildConfig({ web: { port: -1 } }), /web\.port/);
   assert.throws(() => buildConfig({ web: { codeMinutes: 0 } }), /codeMinutes/);
   assert.throws(() => buildConfig({ web: { sessionHours: 1000 } }), /sessionHours/);
+});
+
+test("LAN-bound dashboard accepts requests addressed to one of this machine's IPv4 interfaces", async (t) => {
+  const address = Object.values(networkInterfaces())
+    .flat()
+    .find((info) => info?.family === 'IPv4' && !info.internal)?.address;
+  if (!address) return t.skip('no non-loopback IPv4 interface is available');
+
+  const r = await makeWebRig({ web: { host: address } });
+  try {
+    assert.equal((await request(r.port, { path: '/', host: `${address}:${r.port}`, connectHost: address })).status, 200);
+    assert.equal((await request(r.port, { path: '/', host: `evil.example:${r.port}`, connectHost: address })).status, 403);
+  } finally {
+    r.cleanup();
+  }
 });
 
 test('unloading the cog closes the port; a port already in use gives a clear error', async () => {

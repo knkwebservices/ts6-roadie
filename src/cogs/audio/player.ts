@@ -37,6 +37,8 @@ export interface PlayerOptions {
   ytdlpExtraArgs: string[];
   bitrate: number;
   codec: number;
+  /** Normalize track loudness with FFmpeg before applying the user volume. */
+  volumeEqualization?: boolean;
   send: (frame: Uint8Array, codec: number) => void;
   log: Log;
   /** Test seam. */
@@ -46,6 +48,8 @@ export interface PlayerOptions {
 export interface PlayerLike {
   /** 0..1 linear gain. */
   volume: number;
+  /** Whether tracks are loudness-normalized before the volume control. */
+  equalization: boolean;
   readonly playing: boolean;
   readonly paused: boolean;
   readonly positionSec: number;
@@ -99,6 +103,7 @@ function applyGain(pcm: Buffer, gain: number): void {
  */
 export class Player implements PlayerLike {
   volume = 0.5;
+  equalization: boolean;
   readonly #o: PlayerOptions;
   #encoder?: FrameEncoder;
   #run?: Run;
@@ -109,6 +114,7 @@ export class Player implements PlayerLike {
 
   constructor(options: PlayerOptions) {
     this.#o = options;
+    this.equalization = options.volumeEqualization ?? false;
   }
 
   get hasSpeech(): boolean {
@@ -262,19 +268,25 @@ class Run {
   ) {
     const viaYtdlp = input.kind === 'media';
     const isNet = /^https?:\/\//i.test(input.url);
+    const isPipeWire = input.url.startsWith('pipewire:');
+    const inputUrl = isPipeWire ? input.url.slice('pipewire:'.length) : input.url;
     // Live radio has no position to jump to; everything else can start part-way in.
-    const start = input.kind === 'radio' && isNet ? 0 : Math.max(0, Math.floor(input.startSec ?? 0));
+    const start = input.kind === 'radio' && (isNet || isPipeWire) ? 0 : Math.max(0, Math.floor(input.startSec ?? 0));
     this.startSec = start;
 
     const ffArgs = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
+    if (isPipeWire) ffArgs.push('-f', 'pulse');
     if (!viaYtdlp && isNet) {
       // Keep radio alive across network blips, and never let a stream playlist reach local files.
       ffArgs.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-protocol_whitelist', 'http,https,tcp,tls,crypto');
     }
     // A file can be jumped into directly. A stream from yt-dlp cannot be seeked, so ffmpeg reads and drops the first part instead.
     if (start > 0 && !viaYtdlp) ffArgs.push('-ss', String(start));
-    ffArgs.push('-i', viaYtdlp ? 'pipe:0' : input.url);
+    ffArgs.push('-i', viaYtdlp ? 'pipe:0' : inputUrl);
     if (start > 0 && viaYtdlp) ffArgs.push('-ss', String(start));
+    if (this.player.equalization) {
+      ffArgs.push('-af', 'loudnorm=I=-16:TP=-1.5:LRA=11');
+    }
     ffArgs.push('-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
 
     try {

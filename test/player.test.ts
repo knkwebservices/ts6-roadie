@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -52,7 +52,7 @@ test('plays a file: right frame count, real-time pacing, codec, and an end-of-tr
   const { player, sent } = makePlayer();
   player.volume = 1;
   const t0 = performance.now();
-  const r = await player.play({ kind: 'radio', url: wav1s });
+  const r = await player.play({ kind: 'file', url: wav1s });
   const elapsed = performance.now() - t0;
   player.dispose();
 
@@ -68,6 +68,26 @@ test('plays a file: right frame count, real-time pacing, codec, and an end-of-tr
   const span = frames.at(-1)!.at - frames[0]!.at;
   const avg = span / (frames.length - 1);
   assert.ok(avg > FRAME_MS - 8 && avg < FRAME_MS + 3, `average packet spacing ${avg.toFixed(1)}ms`);
+});
+
+test('PipeWire monitor input uses ffmpeg PulseAudio capture without seeking', { skip: process.platform === 'win32' }, async () => {
+  const argsFile = join(dir, 'pipewire-args.txt');
+  const fakeFfmpeg = join(dir, 'fake-ffmpeg.sh');
+  writeFileSync(
+    fakeFfmpeg,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=1 -ar 48000 -ac 2 -f s16le pipe:1\n`,
+  );
+  chmodSync(fakeFfmpeg, 0o755);
+  const { player } = makePlayer({ ffmpegPath: fakeFfmpeg, volumeEqualization: true });
+  const result = await player.play({ kind: 'radio', url: 'pipewire:roadie_sink.monitor', startSec: 50 });
+  player.dispose();
+
+  assert.equal(result.reason, 'ended', result.error);
+  const args = readFileSync(argsFile, 'utf8').trim().split('\n');
+  assert.deepEqual(args.slice(args.indexOf('-f'), args.indexOf('-f') + 2), ['-f', 'pulse']);
+  assert.deepEqual(args.slice(args.indexOf('-i'), args.indexOf('-i') + 2), ['-i', 'roadie_sink.monitor']);
+  assert.equal(args.includes('-ss'), false, 'live input must not seek');
+  assert.ok(args.includes('loudnorm=I=-16:TP=-1.5:LRA=11'), 'PipeWire capture should be loudness-equalized');
 });
 
 test('the Opus packets decode back to the source level, and volume scales it', async () => {
@@ -87,12 +107,12 @@ test('the Opus packets decode back to the source level, and volume scales it', a
 
   const full = makePlayer();
   full.player.volume = 1;
-  await full.player.play({ kind: 'radio', url: wav1s });
+  await full.player.play({ kind: 'file', url: wav1s });
   full.player.dispose();
 
   const quarter = makePlayer();
   quarter.player.volume = 0.25;
-  await quarter.player.play({ kind: 'radio', url: wav1s });
+  await quarter.player.play({ kind: 'file', url: wav1s });
   quarter.player.dispose();
 
   const f = decodedRms(full.sent);

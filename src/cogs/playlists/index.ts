@@ -11,7 +11,7 @@ export const manifest: CogManifest = {
   description: 'Save what is queued as a named playlist, edit it, and load it again with one command',
 };
 
-const toStored = (t: QueueItem): StoredTrack => ({ kind: t.kind, title: t.title, url: t.url, durationSec: t.durationSec });
+const toStored = (t: QueueItem & { kind: 'media' | 'radio' }): StoredTrack => ({ kind: t.kind, title: t.title, url: t.url, durationSec: t.durationSec });
 
 const factory: CogFactory = (bot): Cog => {
   const p = bot.config.prefix;
@@ -59,8 +59,16 @@ const factory: CogFactory = (bot): Cog => {
 
     await lock.run(async () => {
       const snap = svc.snapshot();
-      const tracks = [...(snap.current ? [snap.current] : []), ...snap.upcoming].map(toStored);
-      if (!tracks.length) return void (await ctx.reply(`Nothing is playing or queued yet. Queue some songs with ${p}play first.`));
+      const queued = [...(snap.current ? [snap.current] : []), ...snap.upcoming];
+      const localCount = queued.filter((t) => t.kind === 'file').length;
+      const tracks = queued.filter((t): t is QueueItem & { kind: 'media' | 'radio' } => t.kind !== 'file').map(toStored);
+      if (!tracks.length) {
+        return void (await ctx.reply(
+          localCount
+            ? `Local folder tracks cannot be saved as named playlists. Use ${p}folder to queue them again.`
+            : `Nothing is playing or queued yet. Queue some songs with ${p}play first.`,
+        ));
+      }
 
       const existing = store.get(name);
       if (existing && !(await mayChange(ctx, existing))) return;
@@ -82,7 +90,8 @@ const factory: CogFactory = (bot): Cog => {
       const cut = tracks.length - kept.length;
       await ctx.reply(
         `${existing ? 'Updated' : 'Saved'} "${existing?.name ?? name}" with ${plural(kept.length)}.` +
-          (cut > 0 ? ` (${cut} more were left out: the limit is ${limits.maxTracks} per playlist.)` : ''),
+        (cut > 0 ? ` (${cut} more were left out: the limit is ${limits.maxTracks} per playlist.)` : '') +
+        (localCount > 0 ? ` (${plural(localCount)} from the local folder were not saved.)` : ''),
       );
     });
   }
@@ -127,7 +136,8 @@ const factory: CogFactory = (bot): Cog => {
       const room = limits.maxTracks - have;
       if (room <= 0) return void (await ctx.reply(`"${existing!.name}" already has ${limits.maxTracks} tracks, which is the limit.`));
 
-      const added = found.slice(0, room).map(toStored);
+      const playable = found.filter((t): t is QueueItem & { kind: 'media' | 'radio' } => t.kind !== 'file');
+      const added = playable.slice(0, room).map(toStored);
       const now = Date.now();
       store.put({
         name: existing?.name ?? plName,
@@ -137,7 +147,7 @@ const factory: CogFactory = (bot): Cog => {
         updatedAt: now,
         tracks: [...(existing?.tracks ?? []), ...added],
       });
-      const left = found.length - added.length;
+      const left = playable.length - added.length;
       await ctx.reply(
         `Added ${added.length === 1 ? `"${added[0]!.title}"` : plural(added.length)} to "${existing?.name ?? plName}" (${plural(have + added.length)} now).` +
           (left > 0 ? ` (${left} left out: the limit is ${limits.maxTracks} per playlist.)` : ''),

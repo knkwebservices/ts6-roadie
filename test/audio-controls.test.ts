@@ -124,6 +124,68 @@ test('repeat queue: every track goes to the back after it plays, skipped ones to
   }
 });
 
+test('PipeWire playback controls the running VLC player, while stopping the capture stops both', async () => {
+  const r = await makeRig();
+  try {
+    const alice = r.adapter.addUser(5, 'Alice', CH.home);
+    r.setResolver(async () => [{ kind: 'radio', title: 'PipeWire', url: 'pipewire:roadie_sink.monitor', live: true }]);
+    await say(r, alice, '!pipewire');
+    assert.equal(r.resolveCalls.at(-1), 'pipewire:roadie_sink.monitor');
+    await until(() => r.player.playing, 10000, 'PipeWire capture');
+
+    r.vlc.output.volume = '0.64';
+    r.vlc.output.loop = 'Playlist';
+    assert.match(await say(r, alice, '!volume'), /VLC volume is 64/);
+    assert.match(await say(r, alice, '!volume 30'), /VLC volume set to 30/);
+    assert.match(await say(r, alice, '!pause'), /Paused VLC/);
+    assert.match(await say(r, alice, '!resume'), /Resumed VLC/);
+    assert.match(await say(r, alice, '!seek -30'), /Moved VLC playback by -30/);
+    assert.match(await say(r, alice, '!seek 1:30'), /Moved VLC playback to 1:30/);
+    assert.match(await say(r, alice, '!repeat track'), /VLC repeat is track/);
+    assert.match(await say(r, alice, '!repeat'), /VLC repeat is Playlist/);
+    assert.match(await say(r, alice, '!shuffle'), /VLC shuffle/);
+    assert.match(await say(r, alice, '!skip'), /next VLC track/);
+    assert.deepEqual(
+      r.vlc.calls.map(({ action, args }) => [action, ...args]),
+      [
+        ['volume'],
+        ['volume', '0.3'],
+        ['pause'],
+        ['play'],
+        ['position', '-30'],
+        ['position', '90'],
+        ['loop', 'Track'],
+        ['loop'],
+        ['shuffle', 'Toggle'],
+        ['next'],
+      ],
+    );
+    assert.match(await say(r, alice, '!stop'), /Stopped/);
+    assert.deepEqual(r.vlc.calls.at(-1), { action: 'stop', args: [] });
+    await until(() => !r.player.playing, 10000, 'the PipeWire capture to stop');
+
+    await say(r, alice, '!pipewire music_sink.monitor');
+    assert.equal(r.resolveCalls.at(-1), 'pipewire:music_sink.monitor');
+    await until(() => r.player.played.length === 2, 10000, 'the custom PipeWire monitor');
+    await say(r, alice, '!stop');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('normal bot tracks keep their own controls', async () => {
+  const r = await makeRig();
+  try {
+    const alice = r.adapter.addUser(5, 'Alice', CH.home);
+    r.adapter.say(alice, '!play one');
+    await until(() => r.player.played.length === 1);
+    assert.match(await say(r, alice, '!pause'), /Paused/);
+    assert.deepEqual(r.vlc.calls, []);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('live radio and failed tracks are never repeated', async () => {
   const r = await makeRig({ audio: { radioRetries: 0 } }); // (reconnecting a dropped station is tested on its own)
   try {

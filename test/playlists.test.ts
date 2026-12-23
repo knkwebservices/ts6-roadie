@@ -74,6 +74,18 @@ test('save, list, show and load a playlist (names ignore case; current track com
   }
 });
 
+test('saving a queue of local files does not persist device paths', async () => {
+  const { h, audio, alice } = await setup();
+  try {
+    audio.snapshot.current = { kind: 'file', title: 'Album/Song', url: '', durationSec: undefined };
+    audio.snapshot.upcoming = [];
+    assert.match(await ask(h, alice, '!playlist save local'), /Local folder tracks cannot be saved/);
+    assert.equal(existsSync(join(h.dir, 'playlists.json')), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('playlists are written to disk and survive the cog being reloaded', async () => {
   const { h, alice } = await setup();
   try {

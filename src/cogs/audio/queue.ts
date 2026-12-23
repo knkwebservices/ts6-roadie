@@ -1,4 +1,4 @@
-export type TrackKind = 'media' | 'radio';
+export type TrackKind = 'media' | 'radio' | 'file';
 
 export interface Track {
   id: number;

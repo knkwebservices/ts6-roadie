@@ -1,10 +1,11 @@
 import type { Config } from '../../config.js';
 import { runProcess, type Runner } from './proc.js';
+import type { TrackKind } from './queue.js';
 import { fetchSpotifyTrack, isSpotifyUrl, SpotifyError } from './spotify.js';
 
 export interface MediaInfo {
   /** Set when the item's kind differs from the request's default (e.g. a playlist mixing tracks and radio). */
-  kind?: 'media' | 'radio';
+  kind?: TrackKind;
   title: string;
   url: string;
   durationSec?: number;
@@ -47,6 +48,22 @@ export function isPublicHttpUrl(input: string): boolean {
     if (host === '::' || host === '::1' || host.startsWith('fe80') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('::ffff:')) return false;
   }
   return true;
+}
+
+function isLocalVlcUrl(input: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(input);
+  } catch {
+    return false;
+  }
+  return (
+    u.protocol === 'http:' &&
+    u.port === '8080' &&
+    ['127.0.0.1', '192.168.1.189'].includes(u.hostname) &&
+    !u.username &&
+    !u.password
+  );
 }
 
 function lastError(stderr: string): string {
@@ -136,7 +153,14 @@ export async function resolveMedia(input: string, cfg: Config['audio'], run: Run
   let target: string;
   /** Set for Spotify song links: what to call the track once YouTube has supplied the audio. */
   let spotifyTitle: string | undefined;
-  if (/^https?:\/\//i.test(q)) {
+  if (/^pipewire:/i.test(q)) {
+    const source = q.slice('pipewire:'.length);
+    if (!/^[A-Za-z0-9][\w.-]{0,179}\.monitor$/.test(source)) {
+      throw new SourceError('Use a PipeWire sink monitor, for example pipewire:roadie_sink.monitor.');
+    }
+    return [{ kind: 'radio', title: `PipeWire (${source})`, url: `pipewire:${source}`, live: true }];
+  } else if (/^https?:\/\//i.test(q)) {
+    if (isLocalVlcUrl(q)) return [{ kind: 'radio', title: 'VLC stream', url: q, live: true }];
     if (!isPublicHttpUrl(q)) throw new SourceError("I can't fetch from that address.");
     if (isSpotifyUrl(q)) {
       // Spotify's audio is protected: read the song and artist from the link, then find it on YouTube.

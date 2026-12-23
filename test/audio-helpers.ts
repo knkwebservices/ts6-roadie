@@ -2,11 +2,13 @@ import { resolve } from 'node:path';
 import type { AudioDeps } from '../src/cogs/audio/index.js';
 import type { PlayInput, PlayResult, PlayerLike } from '../src/cogs/audio/player.js';
 import type { MediaInfo } from '../src/cogs/audio/sources.js';
+import type { VlcAction } from '../src/cogs/audio/vlc.js';
 import { makeBot, makeConfig, type Harness } from './helpers.js';
 
 /** Player whose tracks last until the test says so. */
 export class FakePlayer implements PlayerLike {
   volume = 0.5;
+  equalization = true;
   playing = false;
   paused = false;
   positionSec = 0;
@@ -66,6 +68,7 @@ export interface RadioListener {
 export interface Rig extends Harness {
   radio: RadioListener[];
   player: FakePlayer;
+  vlc: { calls: { action: VlcAction; args: string[] }[]; output: Partial<Record<VlcAction, string>> };
   resolveCalls: string[];
   setResolver(fn: (q: string) => Promise<MediaInfo[]>): void;
   /** What the fake YouTube check, search and updater were asked, and how they answer. */
@@ -89,6 +92,7 @@ export async function makeRig(configOver: Record<string, unknown> = {}, extraCog
   const player = new FakePlayer();
   const resolveCalls: string[] = [];
   const radio: RadioListener[] = [];
+  const vlc: Rig['vlc'] = { calls: [], output: { volume: '0.5', loop: 'None' } };
   let resolver: (q: string) => Promise<MediaInfo[]> = async (q) => [{ title: `Song for "${q}"`, url: `https://www.youtube.com/watch?v=${encodeURIComponent(q)}`, durationSec: 200 }];
   const yt: Rig['yt'] = {
     searchCalls: [],
@@ -121,6 +125,10 @@ export async function makeRig(configOver: Record<string, unknown> = {}, extraCog
       yt.version = '2099.01.01';
       return yt.update;
     },
+    controlVlc: async (action, args) => {
+      vlc.calls.push({ action, args });
+      return vlc.output[action] ?? '';
+    },
     startRadioTitles: (url, onTitle) => {
       const l: RadioListener = { url, emit: onTitle, stopped: false };
       radio.push(l);
@@ -141,7 +149,7 @@ export async function makeRig(configOver: Record<string, unknown> = {}, extraCog
       ...extraCogs,
     },
   });
-  return { ...h, player, radio, resolveCalls, setResolver: (fn) => (resolver = fn), yt };
+  return { ...h, player, radio, vlc, resolveCalls, setResolver: (fn) => (resolver = fn), yt };
 }
 
 export const sentTexts = (r: Rig) => r.adapter.sent.map((s) => s.text);
